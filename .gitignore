@@ -1,0 +1,7 @@
+*.log
+*.debug.log.txt
+*.doc
+*.docx
+*.zip
+.DS_Store
+Thumbs.db
