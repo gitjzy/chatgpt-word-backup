@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Word Backup
 // @namespace    local.chatgpt.word.backup
-// @version      1.1.24
+// @version      1.1.25
 // @description  Save a ChatGPT conversation as a Word-compatible .doc backup, with separate image toggles for user and GPT messages.
 // @author       Codex
 // @match        *://chatgpt.com/*
@@ -23,7 +23,7 @@
   const PANEL_ID = "cgpt-word-backup-panel";
   const BUTTON_ID = "cgpt-word-backup-button";
   const IMAGE_VIEWER_ID = "cgpt-word-image-viewer";
-  const SCRIPT_BUILD = "1.1.24-image-viewer-20260523";
+  const SCRIPT_BUILD = "1.1.25-image-viewer-close-fix-20260523";
   const UI_POSITION_KEY = "cgpt-word-backup-ui-position-v2";
   const AUTO_CONFIG_KEY = "cgpt-word-backup-auto-config-v1";
   const AUTO_STATS_KEY_PREFIX = "cgpt-word-backup-auto-stats-v1:";
@@ -1492,6 +1492,7 @@
   function handleImageViewerPointerDown(event) {
     const state = imageViewerState;
     if (!state || event.button !== 0) return;
+    if (event.target.closest?.(".cgpt-word-image-viewer-close, .cgpt-word-image-viewer-toolbar")) return;
     event.preventDefault();
     state.dragging = true;
     state.pointerId = event.pointerId;
