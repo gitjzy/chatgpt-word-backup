@@ -13,6 +13,8 @@ It is built for the newer ChatGPT web UI, where messages may be virtualized inst
 - Handle ChatGPT project conversations without naming every export after the project.
 - Filter page noise such as profile avatars, controls, copy/share buttons, and reasoning detail panels.
 - Avoid exporting visible/expanded reasoning details or internal tool output as normal assistant messages.
+- Right-click the floating export button to open a lightweight image viewer for the latest conversation image.
+- In the image viewer: use arrow keys to switch images, mouse wheel to zoom, drag to pan, and right-click to exit.
 
 ## Install
 

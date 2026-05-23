@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Word Backup
 // @namespace    local.chatgpt.word.backup
-// @version      1.1.23
+// @version      1.1.24
 // @description  Save a ChatGPT conversation as a Word-compatible .doc backup, with separate image toggles for user and GPT messages.
 // @author       Codex
 // @match        *://chatgpt.com/*
@@ -22,7 +22,8 @@
   const STYLE_ID = "cgpt-word-backup-style";
   const PANEL_ID = "cgpt-word-backup-panel";
   const BUTTON_ID = "cgpt-word-backup-button";
-  const SCRIPT_BUILD = "1.1.23-filter-reasoning-region-20260516";
+  const IMAGE_VIEWER_ID = "cgpt-word-image-viewer";
+  const SCRIPT_BUILD = "1.1.24-image-viewer-20260523";
   const UI_POSITION_KEY = "cgpt-word-backup-ui-position-v2";
   const AUTO_CONFIG_KEY = "cgpt-word-backup-auto-config-v1";
   const AUTO_STATS_KEY_PREFIX = "cgpt-word-backup-auto-stats-v1:";
@@ -41,6 +42,7 @@
   let autoSaveBusySince = 0;
   let autoSaveRunToken = 0;
   let autoSaveAbortController = null;
+  let imageViewerState = null;
   const CHATGPT_CONVERSATION_API_RE = /\/backend-api\/conversation\/([^/?#]+)/;
   let chatGptConversationPayload = null;
   let chatGptConversationPayloadAt = 0;
@@ -784,6 +786,80 @@
       #${BUTTON_ID}.cgpt-word-backup-dragging { cursor: grabbing; opacity: .86; }
       #${BUTTON_ID}:hover { background: #115e59; }
       #${BUTTON_ID}:disabled { cursor: wait; opacity: .72; }
+      #${IMAGE_VIEWER_ID} {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        background: rgba(3, 7, 18, .88);
+        color: #e5e7eb;
+        user-select: none;
+        touch-action: none;
+        overflow: hidden;
+        font: 13px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      #${IMAGE_VIEWER_ID}[hidden] { display: none; }
+      #${IMAGE_VIEWER_ID} .cgpt-word-image-viewer-toolbar {
+        position: absolute;
+        left: 16px;
+        right: 16px;
+        top: 12px;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        pointer-events: none;
+      }
+      #${IMAGE_VIEWER_ID} .cgpt-word-image-viewer-meta {
+        min-width: 0;
+        max-width: min(760px, calc(100vw - 112px));
+        padding: 7px 10px;
+        border-radius: 8px;
+        background: rgba(15, 23, 42, .62);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #${IMAGE_VIEWER_ID} .cgpt-word-image-viewer-close {
+        pointer-events: auto;
+        width: 34px;
+        height: 34px;
+        border: 1px solid rgba(226, 232, 240, .28);
+        border-radius: 8px;
+        background: rgba(15, 23, 42, .72);
+        color: #fff;
+        font: 24px/1 system-ui, sans-serif;
+        cursor: pointer;
+      }
+      #${IMAGE_VIEWER_ID} .cgpt-word-image-viewer-close:hover {
+        background: rgba(30, 41, 59, .9);
+      }
+      #${IMAGE_VIEWER_ID} .cgpt-word-image-viewer-image {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        max-width: 94vw;
+        max-height: 88vh;
+        object-fit: contain;
+        transform: translate(-50%, -50%) translate3d(var(--cgpt-img-x, 0px), var(--cgpt-img-y, 0px), 0) scale(var(--cgpt-img-scale, 1));
+        transform-origin: center center;
+        will-change: transform;
+        cursor: grab;
+        -webkit-user-drag: none;
+        user-drag: none;
+        box-shadow: 0 24px 80px rgba(0, 0, 0, .42);
+      }
+      #${IMAGE_VIEWER_ID}.cgpt-word-image-viewer-dragging .cgpt-word-image-viewer-image {
+        cursor: grabbing;
+      }
+      #${IMAGE_VIEWER_ID} .cgpt-word-image-viewer-empty {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        color: #cbd5e1;
+      }
       #${PANEL_ID} {
         position: fixed;
         right: 18px;
@@ -1077,6 +1153,15 @@
       panel.hidden = !panel.hidden;
       if (!panel.hidden) keepElementInViewport(panel, { width: 330, height: 430 });
     });
+    button.addEventListener("contextmenu", (event) => {
+      if (button.dataset.cgptWordDragged === "1") return;
+      event.preventDefault();
+      event.stopPropagation();
+      openLatestImageViewer().catch((error) => {
+        console.error("[ChatGPT Word Backup] image viewer failed", error);
+        alert(`图片查看器打开失败：${error.message}`);
+      });
+    });
     panel.querySelector("#cgpt-word-cancel").addEventListener("click", () => {
       panel.hidden = true;
     });
@@ -1209,6 +1294,280 @@
     } else {
       autoStatus("自动保存未启用。");
     }
+  }
+
+  async function openLatestImageViewer() {
+    let images = collectImageViewerImages();
+    if (!images.length) {
+      await warmChatGptConversationPayload().catch(() => null);
+      images = collectImageViewerImages();
+    }
+    if (!images.length) {
+      alert("当前会话里没有找到可放大的图片。");
+      return;
+    }
+    showImageViewer(images, images.length - 1);
+  }
+
+  function collectImageViewerImages() {
+    const entries = [];
+    const seen = new Set();
+
+    const add = (img, order) => {
+      const entry = imageViewerEntryFromImg(img, order);
+      if (!entry || seen.has(entry.key)) return;
+      seen.add(entry.key);
+      entries.push(entry);
+    };
+
+    try {
+      collectMessageRecords().forEach((record, recordIndex) => {
+        Array.from(record.root?.querySelectorAll?.("img") || []).forEach((img, imageIndex) => {
+          add(img, recordIndex * 1000 + imageIndex);
+        });
+      });
+    } catch (error) {
+      console.warn("[ChatGPT Word Backup] image viewer record scan failed", error);
+    }
+
+    Array.from(document.querySelectorAll("main img, [role='main'] img, img[alt='已生成图片'], img[alt='已上传的图片']"))
+      .sort((a, b) => topOf(a) - topOf(b))
+      .forEach((img, index) => add(img, 1000000 + index));
+
+    return entries.sort((a, b) => a.order - b.order);
+  }
+
+  function imageViewerEntryFromImg(img, order) {
+    if (!img || img.closest?.(`#${IMAGE_VIEWER_ID}`)) return null;
+    if (isReasoningArtifact(img) || isProfileOrAccountImage(img)) return null;
+
+    const source = bestImageSource(img);
+    if (!source || source.startsWith("data:image/svg")) return null;
+
+    const connected = !!img.isConnected;
+    if (connected && isUiImage(img)) return null;
+
+    const box = connected && img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+    const width = Math.max(Number(img.naturalWidth || img.width || img.getAttribute("width") || 0), box.width || 0);
+    const height = Math.max(Number(img.naturalHeight || img.height || img.getAttribute("height") || 0), box.height || 0);
+    if (connected && (width < 56 || height < 56)) return null;
+
+    const key = imageKeyFromSource(source, imageKey(img));
+    return {
+      src: absoluteImageViewerUrl(source),
+      key,
+      alt: imageAccessibleLabel(img) || img.getAttribute("alt") || "ChatGPT image",
+      order,
+    };
+  }
+
+  function absoluteImageViewerUrl(source) {
+    try {
+      return new URL(String(source).replace(/&amp;/g, "&"), location.href).href;
+    } catch (_error) {
+      return String(source || "");
+    }
+  }
+
+  function showImageViewer(images, startIndex = 0) {
+    closeImageViewer();
+    const overlay = document.createElement("div");
+    overlay.id = IMAGE_VIEWER_ID;
+    overlay.dataset.cgptWordBackupBuild = SCRIPT_BUILD;
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-label", "ChatGPT 图片查看器");
+    overlay.innerHTML = `
+      <div class="cgpt-word-image-viewer-toolbar">
+        <div class="cgpt-word-image-viewer-meta"></div>
+        <button type="button" class="cgpt-word-image-viewer-close" aria-label="关闭图片查看器">×</button>
+      </div>
+      <img class="cgpt-word-image-viewer-image" alt="" draggable="false">
+      <div class="cgpt-word-image-viewer-empty" hidden>未找到图片</div>
+    `;
+    document.body.appendChild(overlay);
+
+    const controller = new AbortController();
+    imageViewerState = {
+      overlay,
+      image: overlay.querySelector(".cgpt-word-image-viewer-image"),
+      meta: overlay.querySelector(".cgpt-word-image-viewer-meta"),
+      closeButton: overlay.querySelector(".cgpt-word-image-viewer-close"),
+      empty: overlay.querySelector(".cgpt-word-image-viewer-empty"),
+      images,
+      index: Math.min(Math.max(0, startIndex), images.length - 1),
+      scale: 1,
+      x: 0,
+      y: 0,
+      raf: 0,
+      dragging: false,
+      pointerId: 0,
+      startPointerX: 0,
+      startPointerY: 0,
+      startX: 0,
+      startY: 0,
+      controller,
+    };
+
+    overlay.addEventListener("wheel", handleImageViewerWheel, { passive: false, signal: controller.signal });
+    overlay.addEventListener("pointerdown", handleImageViewerPointerDown, { signal: controller.signal });
+    overlay.addEventListener("pointermove", handleImageViewerPointerMove, { signal: controller.signal });
+    overlay.addEventListener("pointerup", handleImageViewerPointerUp, { signal: controller.signal });
+    overlay.addEventListener("pointercancel", handleImageViewerPointerUp, { signal: controller.signal });
+    overlay.addEventListener("contextmenu", handleImageViewerContextMenu, { signal: controller.signal });
+    overlay.addEventListener("dblclick", resetImageViewerTransform, { signal: controller.signal });
+    imageViewerState.closeButton.addEventListener("click", closeImageViewer, { signal: controller.signal });
+    document.addEventListener("keydown", handleImageViewerKeydown, { signal: controller.signal });
+
+    renderImageViewerImage();
+  }
+
+  function renderImageViewerImage() {
+    const state = imageViewerState;
+    if (!state) return;
+    const item = state.images[state.index];
+    if (!item) {
+      state.image.hidden = true;
+      state.empty.hidden = false;
+      state.meta.textContent = "未找到图片";
+      return;
+    }
+
+    state.image.hidden = false;
+    state.empty.hidden = true;
+    state.image.alt = item.alt || "ChatGPT image";
+    state.image.src = item.src;
+    state.meta.textContent = `${state.index + 1}/${state.images.length} · ${item.alt || "ChatGPT image"}`;
+    resetImageViewerTransform();
+    preloadImageViewerNeighbors();
+  }
+
+  function clampImageViewerScale(value) {
+    return Math.min(12, Math.max(0.12, value));
+  }
+
+  function resetImageViewerTransform() {
+    const state = imageViewerState;
+    if (!state) return;
+    state.scale = 1;
+    state.x = 0;
+    state.y = 0;
+    scheduleImageViewerTransform();
+  }
+
+  function scheduleImageViewerTransform() {
+    const state = imageViewerState;
+    if (!state || state.raf) return;
+    state.raf = requestAnimationFrame(() => {
+      state.raf = 0;
+      state.image.style.setProperty("--cgpt-img-scale", String(state.scale));
+      state.image.style.setProperty("--cgpt-img-x", `${Math.round(state.x)}px`);
+      state.image.style.setProperty("--cgpt-img-y", `${Math.round(state.y)}px`);
+    });
+  }
+
+  function switchImageViewerImage(delta) {
+    const state = imageViewerState;
+    if (!state || state.images.length < 2) return;
+    state.index = (state.index + delta + state.images.length) % state.images.length;
+    renderImageViewerImage();
+  }
+
+  function handleImageViewerWheel(event) {
+    const state = imageViewerState;
+    if (!state) return;
+    event.preventDefault();
+    const oldScale = state.scale;
+    const nextScale = clampImageViewerScale(oldScale * Math.exp(-event.deltaY * 0.0014));
+    if (Math.abs(nextScale - oldScale) < 0.001) return;
+
+    const factor = nextScale / oldScale;
+    const relX = event.clientX - window.innerWidth / 2;
+    const relY = event.clientY - window.innerHeight / 2;
+    state.x = relX - (relX - state.x) * factor;
+    state.y = relY - (relY - state.y) * factor;
+    state.scale = nextScale;
+    scheduleImageViewerTransform();
+  }
+
+  function handleImageViewerPointerDown(event) {
+    const state = imageViewerState;
+    if (!state || event.button !== 0) return;
+    event.preventDefault();
+    state.dragging = true;
+    state.pointerId = event.pointerId;
+    state.startPointerX = event.clientX;
+    state.startPointerY = event.clientY;
+    state.startX = state.x;
+    state.startY = state.y;
+    state.overlay.classList.add("cgpt-word-image-viewer-dragging");
+    state.overlay.setPointerCapture?.(event.pointerId);
+  }
+
+  function handleImageViewerPointerMove(event) {
+    const state = imageViewerState;
+    if (!state || !state.dragging || event.pointerId !== state.pointerId) return;
+    event.preventDefault();
+    state.x = state.startX + event.clientX - state.startPointerX;
+    state.y = state.startY + event.clientY - state.startPointerY;
+    scheduleImageViewerTransform();
+  }
+
+  function handleImageViewerPointerUp(event) {
+    const state = imageViewerState;
+    if (!state || !state.dragging || event.pointerId !== state.pointerId) return;
+    state.dragging = false;
+    state.overlay.classList.remove("cgpt-word-image-viewer-dragging");
+    state.overlay.releasePointerCapture?.(event.pointerId);
+  }
+
+  function handleImageViewerContextMenu(event) {
+    event.preventDefault();
+    closeImageViewer();
+  }
+
+  function handleImageViewerKeydown(event) {
+    if (!imageViewerState) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeImageViewer();
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      switchImageViewerImage(-1);
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      switchImageViewerImage(1);
+      return;
+    }
+    if (event.key === "0") {
+      event.preventDefault();
+      resetImageViewerTransform();
+    }
+  }
+
+  function preloadImageViewerNeighbors() {
+    const state = imageViewerState;
+    if (!state || state.images.length < 2) return;
+    [-1, 1].forEach((delta) => {
+      const item = state.images[(state.index + delta + state.images.length) % state.images.length];
+      if (!item || item.preloaded) return;
+      item.preloaded = true;
+      const image = new Image();
+      image.decoding = "async";
+      image.src = item.src;
+    });
+  }
+
+  function closeImageViewer() {
+    const state = imageViewerState;
+    if (!state) return;
+    if (state.raf) cancelAnimationFrame(state.raf);
+    try { state.controller.abort(); } catch (_error) {}
+    state.overlay.remove();
+    imageViewerState = null;
   }
 
   function startAutoSaveTimer(panel) {
@@ -2356,6 +2715,7 @@
   }
 
   function isUiImage(img) {
+    if (img.closest?.(`#${IMAGE_VIEWER_ID}`)) return true;
     const src = bestImageSource(img);
     const alt = imageAccessibleLabel(img).toLowerCase();
     const box = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
